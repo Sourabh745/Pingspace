@@ -1,0 +1,37 @@
+@import url('https://fonts.googleapis.com/css2?family=DM+Mono:wght@400;500&family=DM+Sans:wght@400;500;600;700&family=Space+Grotesk:wght@400;500;600;700&display=swap');
+@import "tailwindcss";
+
+:root {
+  font-family: 'DM Sans', sans-serif;
+  color: #e9e9f1;
+  background: #101117;
+  font-synthesis: none;
+  text-rendering: optimizeLegibility;
+  -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
+  font-optical-sizing: auto;
+  --canvas: #171712;
+  --surface: #1f2019;
+  --surface-raised: #26271f;
+  --surface-soft: #2d2e25;
+  --line: rgba(236, 226, 205, .09);
+  --line-strong: rgba(236, 226, 205, .16);
+  --text: #efeddf;
+  --muted: #a5a493;
+  --faint: #747662;
+  --violet: #c57a5a;
+  --violet-soft: rgba(197, 122, 90, .13);
+  --cyan: #9aa285;
+  --green: #98a77f;
+  --sans: 'DM Sans', sans-serif;
+  --display: 'Space Grotesk', sans-serif;
+  --mono: 'DM Mono', monospace;
+}
+
+* { box-sizing: border-box; }
+html, body, #root { width: 100%; min-width: 320px; min-height: 100%; margin: 0; }
+body { min-height: 100vh; background: var(--canvas); }
+button, input, textarea { font: inherit; }
+button { color: inherit; }
+button:focus-visible, a:focus-visible, input:focus-visible, textarea:focus-visible { outline: 2px solid var(--cyan); outline-offset: 3px; }
+::selection { color: #181915; background: #d1a66b; }

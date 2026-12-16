@@ -1,0 +1,240 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    function signedIn() {
+      return request.auth != null;
+    }
+
+    function isSelf(userId) {
+      return signedIn() && request.auth.uid == userId;
+    }
+
+    function isParticipant(conversationId) {
+      return signedIn() && request.auth.uid in
+        get(/databases/$(database)/documents/conversations/$(conversationId)).data.participants;
+    }
+
+    function areFriends(userId, friendId) {
+      return exists(/databases/$(database)/documents/users/$(userId)/friends/$(friendId))
+        && exists(/databases/$(database)/documents/users/$(friendId)/friends/$(userId));
+    }
+
+    function isConversationFriend(conversationId) {
+      let participants = get(/databases/$(database)/documents/conversations/$(conversationId)).data.participants;
+      let peerId = participants[0] == request.auth.uid ? participants[1] : participants[0];
+      return areFriends(request.auth.uid, peerId);
+    }
+
+    function acceptedFriendship(ownerId, friendId) {
+      return (existsAfter(/databases/$(database)/documents/friendRequests/$(ownerId + '_' + friendId))
+          && get(/databases/$(database)/documents/friendRequests/$(ownerId + '_' + friendId)).data.status == 'pending'
+          && getAfter(/databases/$(database)/documents/friendRequests/$(ownerId + '_' + friendId)).data.status == 'accepted')
+        || (existsAfter(/databases/$(database)/documents/friendRequests/$(friendId + '_' + ownerId))
+          && get(/databases/$(database)/documents/friendRequests/$(friendId + '_' + ownerId)).data.status == 'pending'
+          && getAfter(/databases/$(database)/documents/friendRequests/$(friendId + '_' + ownerId)).data.status == 'accepted');
+    }
+
+    function validMessageAndUnreadUpdate(conversationId) {
+      let senderId = request.auth.uid;
+      let peerId = resource.data.participants[0] == senderId
+        ? resource.data.participants[1]
+        : resource.data.participants[0];
+      let messageId = request.resource.data.lastMessage.messageId;
+      let message = getAfter(/databases/$(database)/documents/conversations/$(conversationId)/messages/$(messageId)).data;
+      return request.resource.data.diff(resource.data).affectedKeys().hasOnly(['lastMessage', 'lastMessageAt', 'unreadBy'])
+        && areFriends(senderId, peerId)
+        && request.resource.data.lastMessage.senderId == senderId
+        && request.resource.data.lastMessage.text == message.text
+        && message.senderId == senderId
+        && message.readBy == [senderId]
+        && request.resource.data.lastMessageAt == message.createdAt
+        && request.resource.data.unreadBy[senderId] == resource.data.unreadBy[senderId]
+        && request.resource.data.unreadBy[peerId] == resource.data.unreadBy[peerId] + 1;
+    }
+
+    function validReadCounterUpdate() {
+      let uid = request.auth.uid;
+      let peerId = resource.data.participants[0] == uid
+        ? resource.data.participants[1]
+        : resource.data.participants[0];
+      return request.resource.data.diff(resource.data).affectedKeys().hasOnly(['unreadBy'])
+        && request.resource.data.unreadBy[uid] == 0
+        && request.resource.data.unreadBy[peerId] == resource.data.unreadBy[peerId];
+    }
+
+    function validMessageEdit() {
+      return request.resource.data.diff(resource.data).affectedKeys().hasOnly(['text', 'isEdited', 'editedAt'])
+        && request.resource.data.text is string
+        && request.resource.data.text.size() > 0
+        && request.resource.data.text.size() <= 10000
+        && request.resource.data.isEdited == true
+        && resource.data.isDeleted == false
+        && request.resource.data.isDeleted == resource.data.isDeleted;
+    }
+
+    function validMessageDelete() {
+      return request.resource.data.diff(resource.data).affectedKeys().hasOnly(['text', 'isDeleted', 'isEdited', 'editedAt'])
+        && request.resource.data.text == ''
+        && request.resource.data.isDeleted == true
+        && request.resource.data.isEdited == false;
+    }
+
+    function validReadReceipt() {
+      return resource.data.senderId != request.auth.uid
+        && !resource.data.readBy.hasAny([request.auth.uid])
+        && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['readBy'])
+        && request.resource.data.readBy.hasAll(resource.data.readBy)
+        && request.resource.data.readBy.hasAny([request.auth.uid])
+        && request.resource.data.readBy.size() == resource.data.readBy.size() + 1;
+    }
+
+    match /usernames/{username} {
+      allow get: if signedIn();
+      allow create: if signedIn()
+        && request.resource.data.uid == request.auth.uid
+        && existsAfter(/databases/$(database)/documents/users/$(request.auth.uid))
+        && getAfter(/databases/$(database)/documents/users/$(request.auth.uid)).data.usernameLower == username;
+      allow update: if signedIn()
+        && resource.data.uid == request.auth.uid
+        && request.resource.data.uid == request.auth.uid
+        && getAfter(/databases/$(database)/documents/users/$(request.auth.uid)).data.usernameLower == username;
+      allow delete: if signedIn()
+        && resource.data.uid == request.auth.uid
+        && existsAfter(/databases/$(database)/documents/users/$(request.auth.uid))
+        && getAfter(/databases/$(database)/documents/users/$(request.auth.uid)).data.usernameLower != username;
+    }
+
+    match /users/{userId} {
+      allow get, list: if signedIn();
+      allow create: if isSelf(userId)
+        && request.resource.data.uid == userId
+        && request.resource.data.firstName is string
+        && request.resource.data.lastName is string
+        && request.resource.data.username is string
+        && request.resource.data.email is string
+        && request.resource.data.createdAt is timestamp
+        && existsAfter(/databases/$(database)/documents/usernames/$(request.resource.data.usernameLower))
+        && getAfter(/databases/$(database)/documents/usernames/$(request.resource.data.usernameLower)).data.uid == userId;
+      allow update: if isSelf(userId)
+        && request.resource.data.uid == resource.data.uid
+        && request.resource.data.email == resource.data.email
+        && request.resource.data.createdAt == resource.data.createdAt
+        && request.resource.data.diff(resource.data).affectedKeys().hasOnly([
+          'firstName', 'lastName', 'firstNameLower', 'lastNameLower',
+          'username', 'usernameLower', 'bio', 'isOnline', 'lastSeen'
+        ])
+        && existsAfter(/databases/$(database)/documents/usernames/$(request.resource.data.usernameLower))
+        && getAfter(/databases/$(database)/documents/usernames/$(request.resource.data.usernameLower)).data.uid == userId;
+      allow delete: if false;
+
+      match /friends/{friendId} {
+        allow get: if signedIn() && (userId == request.auth.uid || friendId == request.auth.uid);
+        allow list: if isSelf(userId);
+        allow create: if signedIn()
+          && (request.auth.uid == userId || request.auth.uid == friendId)
+          && request.resource.data.uid == friendId
+          && acceptedFriendship(userId, friendId);
+        allow update: if false;
+        allow delete: if signedIn()
+          && (userId == request.auth.uid || friendId == request.auth.uid)
+          && exists(/databases/$(database)/documents/users/$(userId)/friends/$(friendId));
+      }
+    }
+
+    match /friendRequests/{requestId} {
+      allow get: if signedIn()
+        && (requestId.matches('^' + request.auth.uid + '_.*$')
+          || requestId.matches('^.*_' + request.auth.uid + '$'));
+      allow list: if signedIn()
+        && (resource.data.senderId == request.auth.uid || resource.data.receiverId == request.auth.uid);
+      allow create: if signedIn()
+        && requestId == request.resource.data.senderId + '_' + request.resource.data.receiverId
+        && request.resource.data.senderId == request.auth.uid
+        && request.resource.data.receiverId != request.auth.uid
+        && request.resource.data.status == 'pending'
+        && (!exists(/databases/$(database)/documents/friendRequests/$(request.resource.data.receiverId + '_' + request.auth.uid))
+          || get(/databases/$(database)/documents/friendRequests/$(request.resource.data.receiverId + '_' + request.auth.uid)).data.status != 'pending')
+        && !exists(/databases/$(database)/documents/users/$(request.auth.uid)/friends/$(request.resource.data.receiverId))
+        && !exists(/databases/$(database)/documents/users/$(request.resource.data.receiverId)/friends/$(request.auth.uid));
+      allow update: if signedIn()
+        && request.resource.data.senderId == resource.data.senderId
+        && request.resource.data.receiverId == resource.data.receiverId
+        && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['status', 'updatedAt', 'createdAt'])
+        && ((request.auth.uid == resource.data.receiverId
+              && resource.data.status == 'pending'
+              && request.resource.data.status in ['accepted', 'rejected'])
+          || (request.auth.uid == resource.data.senderId
+              && resource.data.status == 'pending'
+            && request.resource.data.status == 'cancelled')
+          || (request.auth.uid == resource.data.senderId
+            && resource.data.status in ['cancelled', 'rejected']
+            && request.resource.data.status == 'pending')
+          || (request.auth.uid == resource.data.senderId
+            && resource.data.status == 'accepted'
+            && request.resource.data.status == 'pending'
+            && !exists(/databases/$(database)/documents/users/$(resource.data.senderId)/friends/$(resource.data.receiverId))
+            && !exists(/databases/$(database)/documents/users/$(resource.data.receiverId)/friends/$(resource.data.senderId))
+            && (!exists(/databases/$(database)/documents/friendRequests/$(resource.data.receiverId + '_' + resource.data.senderId))
+              || get(/databases/$(database)/documents/friendRequests/$(resource.data.receiverId + '_' + resource.data.senderId)).data.status != 'pending')));
+      allow delete: if false;
+    }
+
+    match /conversations/{conversationId} {
+      allow get: if signedIn() && (
+        (resource == null && (
+          conversationId.matches('^' + request.auth.uid + '__.*$')
+          || conversationId.matches('^.*__' + request.auth.uid + '$')
+        ))
+        || (resource != null && request.auth.uid in resource.data.participants)
+      );
+      allow list: if signedIn() && request.auth.uid in resource.data.participants;
+      allow create: if signedIn()
+        && request.resource.data.participants is list
+        && request.resource.data.participants.size() == 2
+        && request.auth.uid in request.resource.data.participants
+        && request.resource.data.participants[0] < request.resource.data.participants[1]
+        && conversationId == request.resource.data.participants[0] + '__' + request.resource.data.participants[1]
+          && request.resource.data.lastMessage == null
+          && request.resource.data.unreadBy[request.auth.uid] == 0
+          && request.resource.data.unreadBy[request.resource.data.participants[0] == request.auth.uid ? request.resource.data.participants[1] : request.resource.data.participants[0]] == 0
+        && areFriends(request.auth.uid, request.resource.data.participants[0] == request.auth.uid ? request.resource.data.participants[1] : request.resource.data.participants[0]);
+      allow update: if signedIn()
+        && request.auth.uid in resource.data.participants
+        && request.resource.data.participants == resource.data.participants
+        && request.resource.data.createdAt == resource.data.createdAt
+        && isConversationFriend(conversationId)
+        && (validMessageAndUnreadUpdate(conversationId) || validReadCounterUpdate());
+      allow delete: if false;
+
+      match /messages/{messageId} {
+        allow get, list: if isParticipant(conversationId) && isConversationFriend(conversationId);
+        allow create: if isParticipant(conversationId)
+          && isConversationFriend(conversationId)
+          && request.resource.data.senderId == request.auth.uid
+          && request.resource.data.text is string
+          && request.resource.data.text.size() > 0
+          && request.resource.data.text.size() <= 10000
+          && request.resource.data.createdAt is timestamp
+          && request.resource.data.readBy == [request.auth.uid]
+          && request.resource.data.isEdited == false
+          && request.resource.data.isDeleted == false;
+        allow update: if (isParticipant(conversationId)
+            && isConversationFriend(conversationId)
+            && resource.data.senderId == request.auth.uid
+            && (validMessageEdit() || validMessageDelete()))
+          || (isParticipant(conversationId) && isConversationFriend(conversationId) && validReadReceipt());
+        allow delete: if false;
+      }
+
+      match /typing/{userId} {
+        allow read: if isParticipant(conversationId) && isConversationFriend(conversationId);
+        allow create, update: if isParticipant(conversationId)
+          && isConversationFriend(conversationId)
+          && request.auth.uid == userId
+          && request.resource.data.userId == userId
+          && request.resource.data.isTyping is bool;
+        allow delete: if isParticipant(conversationId) && request.auth.uid == userId;
+      }
+    }
+  }
+}
